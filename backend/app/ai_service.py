@@ -3,6 +3,7 @@ import logging
 from typing import Dict, Any, List
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import PromptTemplate
+import google.generativeai as genai
 from .config import settings
 
 # Configure logging
@@ -13,6 +14,28 @@ def is_openai_configured() -> bool:
     """Helper to verify if a valid OpenAI key has been configured."""
     key = settings.OPENAI_API_KEY.strip()
     return bool(key) and not key.startswith("your-")
+
+def is_gemini_configured() -> bool:
+    """Helper to verify if a valid Gemini API key has been configured."""
+    key = settings.GEMINI_API_KEY.strip()
+    return bool(key) and not key.startswith("your-")
+
+def call_gemini(prompt: str, system_instruction: str = None, response_mime_type: str = "text/plain") -> str:
+    """Invokes Gemini using official google-generativeai SDK."""
+    genai.configure(api_key=settings.GEMINI_API_KEY)
+    
+    generation_config = {}
+    if response_mime_type == "application/json":
+        generation_config = {"response_mime_type": "application/json"}
+        
+    model = genai.GenerativeModel(
+        model_name="gemini-1.5-flash",
+        system_instruction=system_instruction,
+        generation_config=generation_config
+    )
+    
+    response = model.generate_content(prompt)
+    return response.text
 
 def get_contextual_mock_analysis(job_title: str, company: str, job_desc: str) -> Dict[str, Any]:
     """Generates realistic mockup analysis data using details from the job description."""
@@ -58,15 +81,12 @@ def analyze_job_description(job_title: str, company: str, job_description: str, 
     Compares job description against resume text. 
     Returns: match_score, strengths, missing_skills, resume_gaps, tailoring_recommendations.
     """
-    if not is_openai_configured():
-        logger.info("OpenAI API key not configured. Falling back to local offline analysis generator.")
-        return get_contextual_mock_analysis(job_title, company, job_description)
-
-    try:
-        llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.2)
-        
-        prompt_template = PromptTemplate.from_template(
-            """You are an elite technical recruiter, NLP data scientist, and AI talent matcher. 
+    if is_openai_configured():
+        try:
+            llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.2)
+            
+            prompt_template = PromptTemplate.from_template(
+                """You are an elite technical recruiter, NLP data scientist, and AI talent matcher. 
 Your goal is to achieve 85%+ accuracy in extracting key required skills and qualifications from raw job descriptions (typically copied directly from LinkedIn or Naukri) and comparing them against the candidate's Resume.
 
 INSTRUCTIONS:
@@ -105,29 +125,77 @@ Provide your analysis in the following JSON structure (do not include any conver
   ]
 }}
 """
-        )
-        
-        chain = prompt_template | llm
-        response = chain.invoke({
-            "job_title": job_title,
-            "company": company,
-            "job_description": job_description,
-            "resume_text": resume_text
-        })
-        
-        content = response.content.strip()
-        # Clean any markdown wrap ```json ... ```
-        if content.startswith("```"):
-            lines = content.split("\n")
-            if lines[0].startswith("```json") or lines[0].startswith("```"):
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-        
-        data = json.loads(content.strip())
-        return data
+            )
+            
+            chain = prompt_template | llm
+            response = chain.invoke({
+                "job_title": job_title,
+                "company": company,
+                "job_description": job_description,
+                "resume_text": resume_text
+            })
+            
+            content = response.content.strip()
+            # Clean any markdown wrap ```json ... ```
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+            
+            data = json.loads(content.strip())
+            return data
 
-    except Exception as e:
-        logger.error(f"Error in LLM Job Analysis: {e}. Using mock backup service.")
-        return get_contextual_mock_analysis(job_title, company, job_description)
+        except Exception as e:
+            logger.error(f"Error in OpenAI Job Analysis: {e}. Trying Gemini fallback.")
+
+    if is_gemini_configured():
+        try:
+            prompt = f"""You are an elite technical recruiter, NLP data scientist, and AI talent matcher. 
+Your goal is to achieve 85%+ accuracy in extracting key required skills and qualifications from raw job descriptions and comparing them against the candidate's Resume.
+
+JOB TITLE: {job_title}
+COMPANY: {company}
+
+JOB DESCRIPTION:
+{job_description}
+
+CANDIDATE RESUME:
+{resume_text}
+
+Provide your analysis in the following JSON structure (do not include any conversational text, markdown formatting blocks other than plain JSON, or extra symbols):
+{{
+  "match_score": 82.4,
+  "strengths": [
+    "Proven expertise in X tech as demonstrated by Y project/achievement in resume",
+    "Solid alignment with requirements for Z"
+  ],
+  "missing_skills": [
+    "Explicit required skill X mentioned in the job description but missing or underrepresented in the resume",
+    "Knowledge of Y"
+  ],
+  "resume_gaps": [
+    "Structural gap: Candidate lacks production experience in X",
+    "Missing proof of work in Y"
+  ],
+  "tailoring_recommendations": [
+    "Add bullet points in prior experience demonstrating hands-on work with X",
+    "Integrate keyword Y into your core skills summary statement"
+  ]
+}}
+"""
+            content = call_gemini(prompt, response_mime_type="application/json")
+            content = content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+            data = json.loads(content.strip())
+            return data
+        except Exception as e:
+            logger.error(f"Error in Gemini Job Analysis: {e}. Using mock backup service.")
+
+    logger.info("AI API keys not configured. Falling back to local offline analysis generator.")
+    return get_contextual_mock_analysis(job_title, company, job_description)
 
 
 def generate_mock_questions(job_title: str, company: str, job_description: str, resume_text: str) -> List[Dict[str, Any]]:
@@ -154,14 +222,11 @@ def generate_mock_questions(job_title: str, company: str, job_description: str, 
         }
     ]
 
-    if not is_openai_configured():
-        logger.info("OpenAI API key not configured. Using pre-formed interview prep generator.")
-        return mock_questions
-
-    try:
-        llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.7)
-        prompt_template = PromptTemplate.from_template(
-            """You are a senior engineering manager hiring a {job_title} at {company}.
+    if is_openai_configured():
+        try:
+            llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.7)
+            prompt_template = PromptTemplate.from_template(
+                """You are a senior engineering manager hiring a {job_title} at {company}.
 Create exactly 3 tailored mock interview questions for the candidate based on their Resume and the Job Description.
 Make 1 question Technical, 1 Behavioral, and 1 Situational. Add a helpful hint for each.
 
@@ -182,28 +247,64 @@ Return your output strictly as a JSON list matching this format (no other text, 
   ...
 ]
 """
-        )
-        
-        chain = prompt_template | llm
-        response = chain.invoke({
-            "job_title": job_title,
-            "company": company,
-            "job_description": job_description,
-            "resume_text": resume_text
-        })
-        
-        content = response.content.strip()
-        if content.startswith("```"):
-            lines = content.split("\n")
-            if lines[0].startswith("```json") or lines[0].startswith("```"):
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-                
-        data = json.loads(content.strip())
-        return data
-        
-    except Exception as e:
-        logger.error(f"Error in LLM Mock Question Generation: {e}. Using static mock questions.")
-        return mock_questions
+            )
+            
+            chain = prompt_template | llm
+            response = chain.invoke({
+                "job_title": job_title,
+                "company": company,
+                "job_description": job_description,
+                "resume_text": resume_text
+            })
+            
+            content = response.content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+                    
+            data = json.loads(content.strip())
+            return data
+            
+        except Exception as e:
+            logger.error(f"Error in OpenAI Mock Question Generation: {e}. Trying Gemini fallback.")
+
+    if is_gemini_configured():
+        try:
+            prompt = f"""You are a senior engineering manager hiring a {job_title} at {company}.
+Create exactly 3 tailored mock interview questions for the candidate based on their Resume and the Job Description.
+Make 1 question Technical, 1 Behavioral, and 1 Situational. Add a helpful hint for each.
+
+JOB DESCRIPTION:
+{job_description}
+
+CANDIDATE RESUME:
+{resume_text}
+
+Return your output strictly as a JSON list matching this format:
+[
+  {{
+    "id": 1,
+    "question": "The question text here...",
+    "category": "Technical",
+    "hint": "A short hint for the candidate..."
+  }},
+  ...
+]
+"""
+            content = call_gemini(prompt, response_mime_type="application/json")
+            content = content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+            data = json.loads(content.strip())
+            return data
+        except Exception as e:
+            logger.error(f"Error in Gemini Mock Question Generation: {e}. Using static mock questions.")
+
+    logger.info("AI API keys not configured. Using pre-formed interview prep generator.")
+    return mock_questions
 
 
 def evaluate_answer(question: str, answer: str, job_description: str) -> Dict[str, Any]:
@@ -224,14 +325,11 @@ def evaluate_answer(question: str, answer: str, job_description: str) -> Dict[st
         "sample_better_answer": "In my previous project, we solved a similar issue by introducing a Redis cache. This reduced the database query load by 40% and improved client response times from 350ms to 80ms. I structured our API queries using pagination and indices which ensured standard queries executed in O(1) time. This helped us handle high traffic peaks during system updates."
     }
 
-    if not is_openai_configured():
-        logger.info("OpenAI API key not configured. Using offline mock evaluation engine.")
-        return mock_evaluation
-
-    try:
-        llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.3)
-        prompt_template = PromptTemplate.from_template(
-            """You are a technical interviewer evaluating a candidate's response to an interview question.
+    if is_openai_configured():
+        try:
+            llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.3)
+            prompt_template = PromptTemplate.from_template(
+                """You are a technical interviewer evaluating a candidate's response to an interview question.
 Review the question, their answer, and the general context of the job description.
 
 JOB CONTEXT:
@@ -252,27 +350,63 @@ Provide feedback and grading. Return your feedback strictly in JSON format using
   "sample_better_answer": "An exemplary response illustrating what an ideal answer would look like..."
 }}
 """
-        )
-        
-        chain = prompt_template | llm
-        response = chain.invoke({
-            "job_description": job_description,
-            "question": question,
-            "answer": answer
-        })
-        
-        content = response.content.strip()
-        if content.startswith("```"):
-            lines = content.split("\n")
-            if lines[0].startswith("```json") or lines[0].startswith("```"):
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-                
-        data = json.loads(content.strip())
-        return data
-        
-    except Exception as e:
-        logger.error(f"Error in LLM Answer Evaluation: {e}. Using mock evaluation backup.")
-        return mock_evaluation
+            )
+            
+            chain = prompt_template | llm
+            response = chain.invoke({
+                "job_description": job_description,
+                "question": question,
+                "answer": answer
+            })
+            
+            content = response.content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+                    
+            data = json.loads(content.strip())
+            return data
+            
+        except Exception as e:
+            logger.error(f"Error in OpenAI Answer Evaluation: {e}. Trying Gemini fallback.")
+
+    if is_gemini_configured():
+        try:
+            prompt = f"""You are a technical interviewer evaluating a candidate's response to an interview question.
+Review the question, their answer, and the general context of the job description.
+
+JOB CONTEXT:
+{job_description}
+
+QUESTION:
+{question}
+
+CANDIDATE'S ANSWER:
+{answer}
+
+Provide feedback and grading. Return your feedback strictly in JSON format using this exact structure:
+{{
+  "score": 8,
+  "feedback": "Overall summary of the candidate's performance...",
+  "strong_points": ["First good thing", "Second good thing"],
+  "areas_of_improvement": ["First gap", "Second gap"],
+  "sample_better_answer": "An exemplary response illustrating what an ideal answer would look like..."
+}}
+"""
+            content = call_gemini(prompt, response_mime_type="application/json")
+            content = content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+            data = json.loads(content.strip())
+            return data
+        except Exception as e:
+            logger.error(f"Error in Gemini Answer Evaluation: {e}. Using mock evaluation backup.")
+
+    logger.info("AI API keys not configured. Using offline mock evaluation engine.")
+    return mock_evaluation
 
 
 def generate_documents(job_title: str, company: str, job_description: str, resume_text: str) -> Dict[str, str]:
@@ -300,17 +434,11 @@ I've submitted my application, but wanted to reach out directly to express my ge
 Best regards,
 The Candidate"""
 
-    if not is_openai_configured():
-        logger.info("OpenAI API key not configured. Generating standard local outreach templates.")
-        return {
-            "cover_letter": mock_cover_letter,
-            "outreach_email": mock_outreach
-        }
-
-    try:
-        llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.7)
-        prompt_template = PromptTemplate.from_template(
-            """You are a professional resume writer and copywriter.
+    if is_openai_configured():
+        try:
+            llm = ChatOpenAI(openai_api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.7)
+            prompt_template = PromptTemplate.from_template(
+                """You are a professional resume writer and copywriter.
 Create a highly persuasive, tailored Cover Letter and a standard LinkedIn Recruiter Cold Outreach Message for the {job_title} role at {company}.
 Use the job description and the candidate's resume to make it look organic, professional, and matching key terms perfectly.
 
@@ -326,28 +454,59 @@ Return your responses strictly as a JSON object with two fields "cover_letter" a
   "outreach_email": "The complete LinkedIn cold outreach text..."
 }}
 """
-        )
-        
-        chain = prompt_template | llm
-        response = chain.invoke({
-            "job_title": job_title,
-            "company": company,
-            "job_description": job_description,
-            "resume_text": resume_text
-        })
-        
-        content = response.content.strip()
-        if content.startswith("```"):
-            lines = content.split("\n")
-            if lines[0].startswith("```json") or lines[0].startswith("```"):
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-                
-        data = json.loads(content.strip())
-        return data
+            )
+            
+            chain = prompt_template | llm
+            response = chain.invoke({
+                "job_title": job_title,
+                "company": company,
+                "job_description": job_description,
+                "resume_text": resume_text
+            })
+            
+            content = response.content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+                    
+            data = json.loads(content.strip())
+            return data
 
-    except Exception as e:
-        logger.error(f"Error in LLM Document Generation: {e}. Falling back to default outreach templates.")
-        return {
-            "cover_letter": mock_cover_letter,
-            "outreach_email": mock_outreach
-        }
+        except Exception as e:
+            logger.error(f"Error in OpenAI Document Generation: {e}. Trying Gemini fallback.")
+
+    if is_gemini_configured():
+        try:
+            prompt = f"""You are a professional resume writer and copywriter.
+Create a highly persuasive, tailored Cover Letter and a standard LinkedIn Recruiter Cold Outreach Message for the {job_title} role at {company}.
+Use the job description and the candidate's resume to make it look organic, professional, and matching key terms perfectly.
+
+JOB DESCRIPTION:
+{job_description}
+
+CANDIDATE RESUME:
+{resume_text}
+
+Return your responses strictly as a JSON object with two fields "cover_letter" and "outreach_email":
+{{
+  "cover_letter": "The complete cover letter text...",
+  "outreach_email": "The complete LinkedIn cold outreach text..."
+}}
+"""
+            content = call_gemini(prompt, response_mime_type="application/json")
+            content = content.strip()
+            if content.startswith("```"):
+                lines = content.split("\n")
+                if lines[0].startswith("```json") or lines[0].startswith("```"):
+                    content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+            data = json.loads(content.strip())
+            return data
+        except Exception as e:
+            logger.error(f"Error in Gemini Document Generation: {e}. Falling back to default outreach templates.")
+
+    logger.info("AI API keys not configured. Generating standard local outreach templates.")
+    return {
+        "cover_letter": mock_cover_letter,
+        "outreach_email": mock_outreach
+    }

@@ -64,7 +64,7 @@ export default function InterviewPrep({ job, onBack }) {
 
   const handleEvaluate = (e) => {
     e.preventDefault();
-    if (!answer.strip || !answer.trim()) return;
+    if (!answer || !answer.trim()) return;
     
     handleStopTimer();
     setEvaluating(true);

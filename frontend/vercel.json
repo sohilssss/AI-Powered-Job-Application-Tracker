@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://your-huggingface-space-url.hf.space/api/$1"
+      "destination": "https://sohilssss-ai-powered-job-application-tracker.hf.space/api/$1"
     },
     {
       "source": "/(.*)",

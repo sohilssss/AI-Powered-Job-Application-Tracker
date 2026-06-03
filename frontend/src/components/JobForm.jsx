@@ -15,11 +15,11 @@ export default function JobForm({ job, onSave, onCancel }) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!title.strip || !title.trim()) {
+    if (!title || !title.trim()) {
       setError('Job Title is required');
       return;
     }
-    if (!company.strip || !company.trim()) {
+    if (!company || !company.trim()) {
       setError('Company Name is required');
       return;
     }

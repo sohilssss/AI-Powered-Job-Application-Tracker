@@ -192,7 +192,7 @@ export default function App() {
   // Handle Manual Resume Pasting
   const handleSaveResumeText = (e) => {
     e.preventDefault();
-    if (!resumeText.strip || !resumeText.trim()) return;
+    if (!resumeText || !resumeText.trim()) return;
 
     setUploadingResume(true);
     const formData = new FormData();
