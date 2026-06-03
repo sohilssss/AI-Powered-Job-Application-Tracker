@@ -1,5 +1,10 @@
 {
   "dependencies": {
-    "sqlalchemy": "^10.1.1"
+    "cors": "^2.8.6",
+    "fastapi": "^0.0.8",
+    "middleware": "^1.0.0",
+    "orm": "^8.0.1",
+    "sqlalchemy": "^10.1.1",
+    "typing": "^0.1.9"
   }
 }
